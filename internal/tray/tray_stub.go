@@ -11,7 +11,7 @@ import (
 
 type Tray struct{}
 
-func New(cfg config.Config, c *wsclient.Client, onRestart, onUpdate, onShutdown func()) *Tray {
+func New(cfg config.Config, c *wsclient.Client, onRestart, onUpdate, onShutdown, onUninstall func()) *Tray {
 	return &Tray{}
 }
 

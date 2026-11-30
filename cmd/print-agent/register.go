@@ -42,6 +42,26 @@ func ensureRegistered(configPath string) {
 	_ = agentsvc.InstallUserAutorun(configAbs, "")
 }
 
+// performUninstall mencabut registrasi PATH, autorun, dan binary terpasang.
+func performUninstall() error {
+	_ = agentsvc.UninstallUserAutorun()
+
+	switch runtime.GOOS {
+	case "windows":
+		targetDir := filepath.Join(os.Getenv("LocalAppData"), "RSCPrinting")
+		psCmd := fmt.Sprintf(`$p=[Environment]::GetEnvironmentVariable('Path', 'User'); $newP=($p.Split(';') | Where-Object { $_ -ne '%s' }) -join ';'; [Environment]::SetEnvironmentVariable('Path', $newP, 'User')`, targetDir)
+		_ = execCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", psCmd)
+		_ = os.RemoveAll(targetDir)
+	case "linux", "darwin":
+		home, err := os.UserHomeDir()
+		if err == nil {
+			targetSymlink := filepath.Join(home, ".local", "bin", "rscprinting")
+			_ = os.Remove(targetSymlink)
+		}
+	}
+	return nil
+}
+
 func registerWindows(exe, configAbs string) {
 	targetDir := filepath.Join(os.Getenv("LocalAppData"), "RSCPrinting")
 	_ = os.MkdirAll(targetDir, 0755)

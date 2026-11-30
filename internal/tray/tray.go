@@ -19,18 +19,20 @@ import (
 type Tray struct {
 	cfg        config.Config
 	client     *wsclient.Client
-	onRestart  func()
-	onUpdate   func()
-	onShutdown func()
+	onRestart   func()
+	onUpdate    func()
+	onShutdown  func()
+	onUninstall func()
 }
 
-func New(cfg config.Config, c *wsclient.Client, onRestart, onUpdate, onShutdown func()) *Tray {
+func New(cfg config.Config, c *wsclient.Client, onRestart, onUpdate, onShutdown, onUninstall func()) *Tray {
 	return &Tray{
-		cfg:        cfg,
-		client:     c,
-		onRestart:  onRestart,
-		onUpdate:   onUpdate,
-		onShutdown: onShutdown,
+		cfg:         cfg,
+		client:      c,
+		onRestart:   onRestart,
+		onUpdate:    onUpdate,
+		onShutdown:  onShutdown,
+		onUninstall: onUninstall,
 	}
 }
 
@@ -63,6 +65,7 @@ func (t *Tray) Run(ctx context.Context) {
 		mRestart := systray.AddMenuItem("Restart Server", "Restart loop service")
 
 		systray.AddSeparator()
+		mUninstall := systray.AddMenuItem("Uninstall", "Hapus autorun dan unregister RSCPrinting")
 		mQuit := systray.AddMenuItem("Keluar", "Keluar dari aplikasi")
 
 		// Goroutine update label status WS
@@ -111,6 +114,13 @@ func (t *Tray) Run(ctx context.Context) {
 					if t.onRestart != nil {
 						t.onRestart()
 					}
+				case <-mUninstall.ClickedCh:
+					slog.Info("uninstall clicked from tray")
+					if t.onUninstall != nil {
+						t.onUninstall()
+					}
+					systray.Quit()
+					return
 				case <-mQuit.ClickedCh:
 					slog.Info("quit clicked from tray")
 					if t.onShutdown != nil {

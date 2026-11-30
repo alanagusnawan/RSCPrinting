@@ -15,28 +15,22 @@ import (
 
 // runTUI menjalankan Terminal UI interaktif yang menampilkan status printer, koneksi, dan log live.
 func runTUI(ctx context.Context, cfg *config.Config, p printer.Printer, ws *wsclient.Client, onHide func()) {
-	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+	if !term.IsTerminal(int(os.Stdout.Fd())) {
 		return
 	}
 
-	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
-	if err == nil {
-		defer func() {
-			_ = term.Restore(int(os.Stdin.Fd()), oldState)
-			fmt.Print("\r\n")
-		}()
-	}
+	initConsoleVT()
+	enterRawTerminal()
+	defer leaveRawTerminal()
 
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
-	buf := make([]byte, 1)
-
 	render := func() {
 		prList, _ := p.List(ctx)
-		status := "Connecting..."
-		if ws != nil {
-			status = "Running"
+		status := "Running"
+		if ws == nil {
+			status = "Running (Background Service)"
 		}
 
 		var b strings.Builder
@@ -44,7 +38,7 @@ func runTUI(ctx context.Context, cfg *config.Config, p printer.Printer, ws *wscl
 		b.WriteString("====================================================\r\n")
 		b.WriteString(fmt.Sprintf("  RSCPrinting Agent Dashboard - %s\r\n", cfg.Agent.DisplayName))
 		b.WriteString(fmt.Sprintf("  🚀 Local Server: http://localhost:%d\r\n", cfg.Server.Port))
-		b.WriteString(fmt.Sprintf("  🌐 Cloud Status: %s\r\n", status))
+		b.WriteString(fmt.Sprintf("  🌐 Agent Status: %s\r\n", status))
 		b.WriteString("====================================================\r\n\r\n")
 		b.WriteString("Daftar Printer Terhubung:\r\n")
 		if len(prList) == 0 {
@@ -59,7 +53,7 @@ func runTUI(ctx context.Context, cfg *config.Config, p printer.Printer, ws *wscl
 			}
 		}
 		b.WriteString("\r\n----------------------------------------------------\r\n")
-		b.WriteString("Tekan [H] Sembunyikan ke Tray | [Q] Keluar dari Agent\r\n")
+		b.WriteString("Tekan [H] Sembunyikan ke Tray | [Q] Keluar\r\n")
 		os.Stdout.WriteString(b.String())
 	}
 
@@ -83,22 +77,20 @@ func runTUI(ctx context.Context, cfg *config.Config, p printer.Printer, ws *wscl
 		default:
 		}
 
-		n, err := os.Stdin.Read(buf)
-		if err != nil || n == 0 {
-			time.Sleep(50 * time.Millisecond)
+		key, _ := readKeyPlatform()
+		if key == 0 {
+			time.Sleep(30 * time.Millisecond)
 			continue
 		}
 
-		switch buf[0] {
+		switch key {
 		case 'q', 'Q', 3: // 'q' atau Ctrl+C
-			if oldState != nil {
-				_ = term.Restore(int(os.Stdin.Fd()), oldState)
-			}
+			leaveRawTerminal()
+			fmt.Print("\r\n")
 			os.Exit(0)
 		case 'h', 'H':
-			if oldState != nil {
-				_ = term.Restore(int(os.Stdin.Fd()), oldState)
-			}
+			leaveRawTerminal()
+			fmt.Print("\r\n")
 			onHide()
 			return
 		}

@@ -561,6 +561,65 @@ func cmdInteractive() {
 	// 1. Otomatis install & register ke device PATH + autorun
 	ensureRegistered(configPath)
 
+	cfg, _ := config.Load(configPath)
+
+	// Periksa apakah instance lain (mis. service background) sudah berjalan
+	instanceName := os.Getenv("PRINT_AGENT_INSTANCE")
+	if instanceName == "" {
+		instanceName = "RSCPrinting-Agent"
+	}
+
+	releaseMtx, alreadyMtx, _ := instance.Acquire(instanceName)
+	lockPath := filepath.Join(cfg.DataDir, ".agent.lock")
+	releaseFile, alreadyFile, _ := instance.AcquireFile(lockPath)
+
+	// Jika instance sudah berjalan di background, tetap tampilkan Interface Selector (client controller)
+	if alreadyMtx || alreadyFile {
+		if releaseMtx != nil {
+			releaseMtx()
+		}
+		if releaseFile != nil {
+			releaseFile()
+		}
+
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+
+		p, _ := printer.New(cfg)
+		runInterfaceSelector(
+			ctx,
+			version.Version,
+			cfg.Server.Port,
+			func() {
+				// Terminal UI
+				runTUI(ctx, &cfg, p, nil, func() {
+					hideConsole()
+				})
+			},
+			func() {
+				// Hide to Tray
+				hideConsole()
+			},
+			func() {
+				// Uninstall
+				_ = performUninstall()
+				fmt.Println("\r\nRSCPrinting berhasil di-uninstall.")
+				os.Exit(0)
+			},
+			func() {
+				os.Exit(0)
+			},
+		)
+		return
+	}
+
+	if releaseMtx != nil {
+		releaseMtx()
+	}
+	if releaseFile != nil {
+		releaseFile()
+	}
+
 	// 2. Jalankan agent dengan mode interaktif
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -615,7 +674,7 @@ func runAgentWithMode(ctx context.Context, configPath, modeOverride string, inte
 			logger.RegisterSecret(c.Password)
 		}
 	}
-	log := logger.Setup(cfg.Logging.Level, cfg.Logging.Format, cfg.Logging.File)
+	log := logger.SetupWithWriter(cfg.Logging.Level, cfg.Logging.Format, cfg.Logging.File, !interactive)
 	log.Info("starting print agent", "version", version.Version, "agentId", cfg.Agent.ID, "mode", cfg.Mode)
 
 	// Single-instance: cegah service + autorun registry menjalankan dua agent.
@@ -738,6 +797,13 @@ func runAgentWithMode(ctx context.Context, configPath, modeOverride string, inte
 				hideConsole()
 			},
 			func() {
+				// Uninstall
+				_ = performUninstall()
+				store.Close()
+				fmt.Println("\r\nRSCPrinting berhasil di-uninstall.")
+				os.Exit(0)
+			},
+			func() {
 				// Exit
 				store.Close()
 				os.Exit(0)
@@ -763,6 +829,11 @@ func runAgentWithMode(ctx context.Context, configPath, modeOverride string, inte
 			_, _, _ = up.CheckAndApply(checkCtx)
 		}, func() {
 			log.Info("shutdown requested from tray")
+			store.Close()
+			os.Exit(0)
+		}, func() {
+			log.Info("uninstall requested from tray")
+			_ = performUninstall()
 			store.Close()
 			os.Exit(0)
 		})

@@ -16,33 +16,29 @@ const (
 	actionNone menuAction = iota
 	actionTUI
 	actionHide
+	actionUninstall
 	actionExit
 )
 
-// runInterfaceSelector menampilkan menu pilihan tampilan bergaya 9router:
+// runInterfaceSelector menampilkan menu pilihan tampilan:
 // ========================================
-//   Choose Interface (v0.5.123)
+//   Choose Interface (v1.0.0)
 //   🚀 Server: http://localhost:8080
 // ========================================
 //  > Terminal UI (Interactive CLI)
 //     Hide to Tray (Background)
+//     Uninstall
 //     Exit
-func runInterfaceSelector(ctx context.Context, versionStr string, port int, onTUI func(), onHide func(), onExit func()) {
-	// Jika bukan terminal interaktif (mis. dijalankan sebagai service tanpa stdin/stdout TTY), langsung hide
-	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+func runInterfaceSelector(ctx context.Context, versionStr string, port int, onTUI func(), onHide func(), onUninstall func(), onExit func()) {
+	// Jika bukan terminal interaktif, langsung sembunyikan ke background
+	if !term.IsTerminal(int(os.Stdout.Fd())) {
 		onHide()
 		return
 	}
 
-	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
-	if err != nil {
-		onHide()
-		return
-	}
-	defer func() {
-		_ = term.Restore(int(os.Stdin.Fd()), oldState)
-		fmt.Print("\r\n")
-	}()
+	initConsoleVT()
+	enterRawTerminal()
+	defer leaveRawTerminal()
 
 	options := []struct {
 		title  string
@@ -50,13 +46,13 @@ func runInterfaceSelector(ctx context.Context, versionStr string, port int, onTU
 	}{
 		{"Terminal UI (Interactive CLI)", actionTUI},
 		{"Hide to Tray (Background)", actionHide},
+		{"Uninstall", actionUninstall},
 		{"Exit", actionExit},
 	}
 
 	selected := 0
 
 	draw := func() {
-		// ANSI: Move to col 1, Clear Screen from cursor
 		var b strings.Builder
 		b.WriteString("\r\x1b[2J\x1b[H")
 		b.WriteString("========================================\r\n")
@@ -76,7 +72,6 @@ func runInterfaceSelector(ctx context.Context, versionStr string, port int, onTU
 
 	draw()
 
-	buf := make([]byte, 3)
 	for {
 		select {
 		case <-ctx.Done():
@@ -84,39 +79,53 @@ func runInterfaceSelector(ctx context.Context, versionStr string, port int, onTU
 		default:
 		}
 
-		n, err := os.Stdin.Read(buf)
-		if err != nil || n == 0 {
-			time.Sleep(50 * time.Millisecond)
+		key, isSpecial := readKeyPlatform()
+		if key == 0 {
+			time.Sleep(30 * time.Millisecond)
 			continue
 		}
 
-		if n == 1 {
-			switch buf[0] {
+		if isSpecial {
+			switch key {
+			case 72: // Panah Atas
+				if selected > 0 {
+					selected--
+					draw()
+				}
+			case 80: // Panah Bawah
+				if selected < len(options)-1 {
+					selected++
+					draw()
+				}
+			}
+		} else {
+			switch key {
 			case 3: // Ctrl+C
+				leaveRawTerminal()
+				fmt.Print("\r\n")
 				onExit()
 				return
-			case 13: // Enter
-				act := options[selected].action
-				_ = term.Restore(int(os.Stdin.Fd()), oldState)
+			case 13, 10: // Enter
+				leaveRawTerminal()
 				fmt.Print("\r\n")
+				act := options[selected].action
 				switch act {
 				case actionTUI:
 					onTUI()
 				case actionHide:
 					onHide()
+				case actionUninstall:
+					onUninstall()
 				case actionExit:
 					onExit()
 				}
 				return
-			}
-		} else if n == 3 && buf[0] == 27 && buf[1] == 91 { // Escape sequence [
-			switch buf[2] {
-			case 65: // Up
+			case 'k', 'K', 'w', 'W': // vim/wasd up
 				if selected > 0 {
 					selected--
 					draw()
 				}
-			case 66: // Down
+			case 'j', 'J', 's', 'S': // vim/wasd down
 				if selected < len(options)-1 {
 					selected++
 					draw()

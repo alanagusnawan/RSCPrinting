@@ -83,6 +83,10 @@ func sanitizeAttr(a slog.Attr) slog.Attr {
 }
 
 func Setup(levelStr, format, logFile string) *slog.Logger {
+	return SetupWithWriter(levelStr, format, logFile, true)
+}
+
+func SetupWithWriter(levelStr, format, logFile string, writeStdout bool) *slog.Logger {
 	var level slog.Level
 	switch strings.ToLower(levelStr) {
 	case "debug":
@@ -99,7 +103,7 @@ func Setup(levelStr, format, logFile string) *slog.Logger {
 		Level: level,
 	}
 
-	var writer io.Writer = os.Stdout
+	var writer io.Writer
 	if logFile != "" {
 		_ = os.MkdirAll(filepath.Dir(logFile), 0755)
 		rotator := &lumberjack.Logger{
@@ -109,7 +113,15 @@ func Setup(levelStr, format, logFile string) *slog.Logger {
 			MaxAge:     14, // days
 			Compress:   true,
 		}
-		writer = io.MultiWriter(os.Stdout, rotator)
+		if writeStdout {
+			writer = io.MultiWriter(os.Stdout, rotator)
+		} else {
+			writer = rotator
+		}
+	} else if writeStdout {
+		writer = os.Stdout
+	} else {
+		writer = io.Discard
 	}
 
 	var baseHandler slog.Handler
