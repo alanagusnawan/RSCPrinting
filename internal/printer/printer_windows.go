@@ -26,6 +26,7 @@ type WindowsPrinter struct {
 	convertTimeout time.Duration
 	allowRaw       bool
 	thermal        []config.ThermalPrinterConfig
+	smb            config.SMBSettings
 
 	enumMu    sync.Mutex
 	enumCache *windowsEnumeration
@@ -51,6 +52,7 @@ func New(cfg config.Config) (*WindowsPrinter, error) {
 		convertTimeout: cfg.Document.ConvertTimeout,
 		allowRaw:       allowRaw,
 		thermal:        cfg.Printers.Thermal,
+		smb:            cfg.Printers.SMB,
 	}, nil
 }
 
@@ -466,8 +468,30 @@ func (p *WindowsPrinter) Info(ctx context.Context, name string) (PrinterInfo, er
 func escapePS(s string) string { return strings.ReplaceAll(s, "'", "''") }
 
 func runPS(ctx context.Context, script string) (string, error) {
-	out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script).CombinedOutput()
+	return runPSEnv(ctx, script, nil)
+}
+
+// runPSEnv menjalankan skrip PowerShell dengan env tambahan (mis. kredensial SMB
+// lewat environment variable agar tidak tampil di argumen proses). Skrip
+// dibungkus try/catch sehingga error PowerShell ditulis ke stderr dan tetap
+// tertangkap sebagai detail kegagalan.
+func runPSEnv(ctx context.Context, script string, env map[string]string) (string, error) {
+	wrapped := "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " +
+		"try { " + script + " } catch { [Console]::Error.WriteLine('RSCERR: ' + $_.Exception.Message); exit 1 }"
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", wrapped)
+	if len(env) > 0 {
+		cmd.Env = os.Environ()
+		for k, v := range env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+	}
+	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+// psErrorDetail membersihkan prefix penanda error dari output runPS.
+func psErrorDetail(out string) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "RSCERR: "))
 }
 
 // looksIPP melaporkan apakah endpoint berupa URL IPP/HTTP.
@@ -576,6 +600,70 @@ func psConnectionScript(url string) string {
 	)
 }
 
+// uncHost mengambil bagian host dari sebuah UNC path ("\\host\share" -> "host").
+func uncHost(uri string) string {
+	s := strings.TrimSpace(uri)
+	s = strings.TrimPrefix(s, `\\`)
+	if i := strings.IndexAny(s, `\/`); i >= 0 {
+		s = s[:i]
+	}
+	return s
+}
+
+// replaceUNCHost menukar bagian host pada UNC path dengan host/alamat baru.
+func replaceUNCHost(uri, newHost string) string {
+	rest := strings.TrimPrefix(strings.TrimSpace(uri), `\\`)
+	if i := strings.IndexAny(rest, `\/`); i >= 0 {
+		return `\\` + newHost + rest[i:]
+	}
+	return `\\` + newHost
+}
+
+// psSmbConnectScript memasang printer yang dibagikan lewat SMB. Resolve host,
+// probe port 445, dan mapping kredensial bersifat ADVISORY (mengumpulkan
+// $rscHint) dan tidak pernah memblokir Add-Printer — hint hanya ditempelkan ke
+// pesan error bila Add-Printer benar-benar gagal. Kredensial dibaca dari env
+// RSC_SMB_USER/RSC_SMB_PASS.
+func psSmbConnectScript(name, url string, withCred bool) string {
+	host := uncHost(url)
+	var b strings.Builder
+	b.WriteString(ensureSpoolerRunningScript())
+	b.WriteString("$ErrorActionPreference='Stop'; ")
+	b.WriteString(fmt.Sprintf(`$smbHost='%s'; $rscHint=''; `, escapePS(host)))
+	b.WriteString(
+		`try { [void][System.Net.Dns]::GetHostAddresses($smbHost) } catch { $rscHint += "host $smbHost tidak bisa di-resolve (cek nama/IP, atau Bonjour untuk .local); " }; ` +
+			`if (-not $rscHint) { $tc=New-Object System.Net.Sockets.TcpClient; ` +
+			`try { $iar=$tc.BeginConnect($smbHost,445,$null,$null); ` +
+			`if ($iar.AsyncWaitHandle.WaitOne(2000,$false)) { $tc.EndConnect($iar) } else { $rscHint += "port SMB 445 tidak terjangkau di $smbHost; " } } ` +
+			`catch { $rscHint += "port SMB 445 tidak terjangkau di $smbHost; " } finally { $tc.Close() } }; `)
+	if withCred {
+		b.WriteString(fmt.Sprintf(
+			`if ($env:RSC_SMB_USER) { `+
+				`try { New-SmbMapping -RemotePath '%s' -UserName $env:RSC_SMB_USER -Password $env:RSC_SMB_PASS -Persistent $false -ErrorAction Stop | Out-Null } `+
+				`catch { net use '%s' /delete /y 2>&1 | Out-Null; `+
+				`$r = net use '%s' $env:RSC_SMB_PASS /user:$env:RSC_SMB_USER 2>&1; if ($LASTEXITCODE -ne 0) { $rscHint += "kredensial SMB gagal: $r; " } } `+
+				`}; `,
+			escapePS(url), escapePS(url), escapePS(url)))
+	}
+	b.WriteString(fmt.Sprintf(
+		`try { `+
+			`$OS=[Environment]::OSVersion.Version; `+
+			`$win7=($OS.Major -lt 6) -or ($OS.Major -eq 6 -and $OS.Minor -lt 2); `+
+			`if ($win7) { `+
+			`(New-Object -ComObject WScript.Network).AddWindowsPrinterConnection('%s') `+
+			`} else { `+
+			`Add-Printer -ConnectionName '%s' -ErrorAction Stop; `+
+			`$target='%s'; `+
+			`if (-not (Get-Printer -Name $target -ErrorAction SilentlyContinue)) { `+
+			`$conn=Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.PortName -eq '%s' } | Select-Object -First 1; `+
+			`if ($conn) { Rename-Printer -Name $conn.Name -NewName $target -ErrorAction SilentlyContinue } `+
+			`} `+
+			`} `+
+			`} catch { throw ($rscHint + $_.Exception.Message) }`,
+		escapePS(url), escapePS(url), escapePS(name), escapePS(url)))
+	return b.String()
+}
+
 // Register memasang queue printer. Idempotent: bila printer sudah ada,
 // konfigurasi diperbarui (repoint/rename) alih-alih gagal.
 func (p *WindowsPrinter) Register(ctx context.Context, params RegisterPrinterParams) error {
@@ -596,11 +684,33 @@ func (p *WindowsPrinter) Register(ctx context.Context, params RegisterPrinterPar
 
 	endpoint := strings.TrimSpace(params.PortOrURI)
 	var psScript string
+	var psEnv map[string]string
 
 	switch {
 	case strings.HasPrefix(endpoint, `\\`):
-		// UNC SMB: \\Server\Share
-		psScript = psConnectionScript(endpoint)
+		// UNC SMB: \\Server\Share — alias host→IP + kredensial opsional dari config.
+		host := uncHost(endpoint)
+		connectURL := endpoint
+		if addr, ok := p.smb.AliasFor(host); ok {
+			connectURL = replaceUNCHost(endpoint, addr)
+		} else if ip, ok := ResolveHostAddress(host); ok {
+			// Auto-resolve hostname mDNS/.local bila NetBIOS tidak bisa di-resolve OS
+			connectURL = replaceUNCHost(endpoint, ip)
+		}
+		withCred := false
+		cred, ok := p.smb.CredentialForHost(host)
+		if !ok {
+			cred, ok = p.smb.CredentialForHost(uncHost(connectURL))
+		}
+		if ok && strings.TrimSpace(cred.User) != "" {
+			user := strings.TrimSpace(cred.User)
+			if cred.Domain != "" && !strings.Contains(user, `\`) && !strings.Contains(user, "@") {
+				user = cred.Domain + `\` + user
+			}
+			psEnv = map[string]string{"RSC_SMB_USER": user, "RSC_SMB_PASS": cred.Password}
+			withCred = true
+		}
+		psScript = psSmbConnectScript(params.Name, connectURL, withCred)
 
 	case looksIPP(endpoint):
 		// IPP/HTTP (butuh fitur Internet Printing Client).
@@ -635,6 +745,9 @@ func (p *WindowsPrinter) Register(ctx context.Context, params RegisterPrinterPar
 		if !ok {
 			return fmt.Errorf("unsupported endpoint %q (butuh \\\\host\\share, http(s)://, ipp://, atau socket://host:port)", endpoint)
 		}
+		if ip, resolved := ResolveHostAddress(host); resolved {
+			host = ip
+		}
 		driver := params.DriverName
 		if driver == "" {
 			driver = "Generic / Text Only"
@@ -646,9 +759,12 @@ func (p *WindowsPrinter) Register(ctx context.Context, params RegisterPrinterPar
 		psScript += fmt.Sprintf(`; (New-Object -ComObject WScript.Network).SetDefaultPrinter('%s')`, escapePS(params.Name))
 	}
 
-	out, err := runPS(ctx, psScript)
+	out, err := runPSEnv(ctx, psScript, psEnv)
 	if err != nil {
-		msg := strings.TrimSpace(out)
+		if ctx.Err() != nil {
+			return fmt.Errorf("register printer gagal: timeout menghubungi %s; host tak terjangkau, port 445/SMB diblokir, atau kredensial salah", endpoint)
+		}
+		msg := psErrorDetail(out)
 		if msg == "" {
 			msg = "tanpa detail; periksa hak Administrator & driver printer terpasang"
 		}

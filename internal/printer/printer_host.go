@@ -3,6 +3,7 @@ package printer
 import (
 	"net"
 	"os"
+	"strings"
 )
 
 // LocalHostname mengembalikan nama host mesin (tanpa domain).
@@ -62,3 +63,47 @@ func indexByte(s string, b byte) int {
 	}
 	return -1
 }
+
+// ResolveHostAddress mencoba mencari alamat IP untuk hostname.
+// Urutan:
+// 1. Jika sudah IP atau localhost -> kembalikan langsung.
+// 2. Lookup standard DNS / Hosts file.
+// 3. Fallback mDNS (<host>.local).
+func ResolveHostAddress(host string) (string, bool) {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return "", false
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return h, true
+	}
+	if strings.EqualFold(h, "localhost") {
+		return "127.0.0.1", true
+	}
+
+	// 1. Direct DNS lookup
+	if addrs, err := net.LookupIP(h); err == nil && len(addrs) > 0 {
+		for _, ip := range addrs {
+			if ip4 := ip.To4(); ip4 != nil {
+				return ip4.String(), true
+			}
+		}
+		return addrs[0].String(), true
+	}
+
+	// 2. mDNS (.local)
+	if !strings.HasSuffix(strings.ToLower(h), ".local") {
+		localHost := h + ".local"
+		if addrs, err := net.LookupIP(localHost); err == nil && len(addrs) > 0 {
+			for _, ip := range addrs {
+				if ip4 := ip.To4(); ip4 != nil {
+					return ip4.String(), true
+				}
+			}
+			return addrs[0].String(), true
+		}
+	}
+
+	return "", false
+}
+

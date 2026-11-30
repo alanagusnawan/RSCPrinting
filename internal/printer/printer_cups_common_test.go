@@ -9,7 +9,7 @@ func TestUnixDeviceURI(t *testing.T) {
 		want string
 	}{
 		{"http->ipp", RegisterPrinterParams{Type: PrinterTypeHTTPShared, PortOrURI: "http://a:631/printers/x"}, "ipp://a:631/printers/x"},
-		{"http->ipp with space", RegisterPrinterParams{Type: PrinterTypeHTTPShared, PortOrURI: "http://DESKTOP-T0CGKSE:19100/printers/EPSON TM-T82X Receipt6"}, "ipp://DESKTOP-T0CGKSE.local:19100/printers/EPSON%20TM-T82X%20Receipt6"},
+		{"http->ipp with space", RegisterPrinterParams{Type: PrinterTypeHTTPShared, PortOrURI: "http://DESKTOP-REMOTE-PRINT:19100/printers/EPSON TM-T82X Receipt6"}, "ipp://DESKTOP-REMOTE-PRINT.local:19100/printers/EPSON%20TM-T82X%20Receipt6"},
 		{"https->ipps", RegisterPrinterParams{Type: PrinterTypeHTTPShared, PortOrURI: "https://a/printers/x"}, "ipps://a/printers/x"},
 		{"unc->smb", RegisterPrinterParams{Type: PrinterTypeHTTPShared, PortOrURI: `\\host\RSC-x`}, "smb://host/RSC-x"},
 		{"ipp stays", RegisterPrinterParams{Type: PrinterTypeHTTPShared, PortOrURI: "ipp://a/printers/x"}, "ipp://a/printers/x"},

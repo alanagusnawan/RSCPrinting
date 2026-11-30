@@ -47,7 +47,9 @@ const (
 const controlTimeout = 5 * time.Second
 
 // printerOpTimeout membatasi operasi pasang/ubah/hapus/share printer OS.
-const printerOpTimeout = 30 * time.Second
+// Sengaja di bawah timeout server (25 dtk untuk register_printer) agar agent
+// selalu mengirim hasil (sukses/gagal) sebelum server menyerah menunggu.
+const printerOpTimeout = 20 * time.Second
 
 type Client struct {
 	cfg          config.Config

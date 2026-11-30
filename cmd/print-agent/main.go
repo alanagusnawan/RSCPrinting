@@ -33,14 +33,17 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(1)
+		// Single-click / execute tanpa argumen -> auto-register device lalu tampilkan interface selector
+		cmdInteractive()
+		return
 	}
 
 	cmd := os.Args[1]
 	args := os.Args[2:]
 
 	switch cmd {
+	case "interactive", "ui":
+		cmdInteractive()
 	case "serve":
 		cmdServe(args)
 	case "printers":
@@ -547,6 +550,24 @@ func cmdRunService(args []string) {
 	}
 }
 
+func cmdInteractive() {
+	configPath := "configs/config.yaml"
+	if _, err := os.Stat(configPath); err != nil {
+		if _, err2 := os.Stat("config.yaml"); err2 == nil {
+			configPath = "config.yaml"
+		}
+	}
+
+	// 1. Otomatis install & register ke device PATH + autorun
+	ensureRegistered(configPath)
+
+	// 2. Jalankan agent dengan mode interaktif
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	runAgentWithMode(ctx, configPath, "", true)
+}
+
 func cmdServe(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	configPath := fs.String("config", "configs/config.yaml", "Path ke file konfigurasi YAML")
@@ -565,14 +586,14 @@ func cmdServe(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	runAgentWithMode(ctx, *configPath, *mode)
+	runAgentWithMode(ctx, *configPath, *mode, false)
 }
 
 func runAgent(ctx context.Context, configPath string) {
-	runAgentWithMode(ctx, configPath, "")
+	runAgentWithMode(ctx, configPath, "", false)
 }
 
-func runAgentWithMode(ctx context.Context, configPath, modeOverride string) {
+func runAgentWithMode(ctx context.Context, configPath, modeOverride string, interactive bool) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
@@ -588,6 +609,11 @@ func runAgentWithMode(ctx context.Context, configPath, modeOverride string) {
 	}
 	if cfg.Updater.Token != "" {
 		logger.RegisterSecret(cfg.Updater.Token)
+	}
+	for _, c := range cfg.Printers.SMB.Credentials {
+		if c.Password != "" {
+			logger.RegisterSecret(c.Password)
+		}
 	}
 	log := logger.Setup(cfg.Logging.Level, cfg.Logging.Format, cfg.Logging.File)
 	log.Info("starting print agent", "version", version.Version, "agentId", cfg.Agent.ID, "mode", cfg.Mode)
@@ -690,10 +716,34 @@ func runAgentWithMode(ctx context.Context, configPath, modeOverride string) {
 
 	// Start WS Client loop
 	go func() {
-		if err := wsClient.Run(ctx); err != nil {
+		if err := wsClient.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("websocket client stopped with error", "err", err)
 		}
 	}()
+
+	// Jalankan interface selector jika interactive
+	if interactive {
+		go runInterfaceSelector(
+			ctx,
+			version.Version,
+			cfg.Server.Port,
+			func() {
+				// Terminal UI
+				runTUI(ctx, &cfg, p, wsClient, func() {
+					hideConsole()
+				})
+			},
+			func() {
+				// Hide to tray
+				hideConsole()
+			},
+			func() {
+				// Exit
+				store.Close()
+				os.Exit(0)
+			},
+		)
+	}
 
 	// System Tray (jika enabled)
 	if cfg.Tray.Enabled {

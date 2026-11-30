@@ -58,6 +58,57 @@ type PrintersConfig struct {
 	PollInterval time.Duration          `yaml:"pollInterval"`
 	Thermal      []ThermalPrinterConfig `yaml:"thermal"`
 	Share        ShareConfig            `yaml:"share"`
+	SMB          SMBSettings            `yaml:"smb"`
+}
+
+// SMBSettings mengatur kredensial opsional untuk memasang printer yang
+// dibagikan lewat SMB (\\host\share) — mis. share printer dari macOS yang
+// menolak akses guest sehingga Windows harus memakai user/password.
+type SMBSettings struct {
+	Credentials []SMBCredential `yaml:"credentials"`
+	// HostAliases memetakan nama host yang tak bisa di-resolve ke alamat IP-nya,
+	// mis. {"DESKTOP-A78JCUG": "172.16.0.50"}. Dicocokkan tanpa peduli
+	// huruf besar/kecil.
+	HostAliases map[string]string `yaml:"hostAliases"`
+}
+
+// SMBCredential adalah kredensial untuk satu host SMB. Host dicocokkan tanpa
+// peduli huruf besar/kecil (hostname mDNS/.local maupun alamat IP).
+type SMBCredential struct {
+	Host     string `yaml:"host"`
+	User     string `yaml:"user"`
+	Domain   string `yaml:"domain"`
+	Password string `yaml:"password"`
+}
+
+// CredentialForHost mengembalikan kredensial yang cocok untuk host tertentu.
+func (s SMBSettings) CredentialForHost(host string) (SMBCredential, bool) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return SMBCredential{}, false
+	}
+	for _, c := range s.Credentials {
+		if strings.EqualFold(strings.TrimSpace(c.Host), host) {
+			return c, true
+		}
+	}
+	return SMBCredential{}, false
+}
+
+// AliasFor mengembalikan alamat IP pengganti untuk host tertentu bila ada.
+func (s SMBSettings) AliasFor(host string) (string, bool) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return "", false
+	}
+	for k, v := range s.HostAliases {
+		if strings.EqualFold(strings.TrimSpace(k), host) {
+			if addr := strings.TrimSpace(v); addr != "" {
+				return addr, true
+			}
+		}
+	}
+	return "", false
 }
 
 // ShareConfig mengatur pembagian printer lokal agar bisa dipasang di komputer
@@ -233,6 +284,7 @@ func DefaultConfig() Config {
 				Enabled:         true,
 				Protocol:        "auto",
 				NamePattern:     "RSC-%s",
+				RelayEnabled:    true,
 				RelayIPPEnabled: true,
 				RelayPort:       19100,
 				RelayRawEnabled: true,

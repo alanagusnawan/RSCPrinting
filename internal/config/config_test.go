@@ -83,3 +83,25 @@ func TestConfigEnvOverrides(t *testing.T) {
 		t.Errorf("expected display name Kasir Satu, got %s", cfg.Agent.DisplayName)
 	}
 }
+
+func TestSMBHelpers(t *testing.T) {
+	s := config.SMBSettings{
+		HostAliases: map[string]string{"DESKTOP-A78JCUG": "172.16.0.50"},
+		Credentials: []config.SMBCredential{{Host: "MacBook-Pro-3.local", User: "rsc", Domain: "WORKGROUP", Password: "secret"}},
+	}
+
+	if addr, ok := s.AliasFor("desktop-a78jcug"); !ok || addr != "172.16.0.50" {
+		t.Errorf("AliasFor case-insensitive = %q,%v; want 172.16.0.50,true", addr, ok)
+	}
+	if _, ok := s.AliasFor("unknown-host"); ok {
+		t.Errorf("AliasFor untuk host tak dikenal seharusnya false")
+	}
+	if _, ok := s.AliasFor(""); ok {
+		t.Errorf("AliasFor(\"\") seharusnya false")
+	}
+
+	c, ok := s.CredentialForHost("MACBOOK-PRO-3.LOCAL")
+	if !ok || c.User != "rsc" {
+		t.Errorf("CredentialForHost = %+v,%v; want user rsc,true", c, ok)
+	}
+}

@@ -23,7 +23,7 @@ func resolveResolvableHost(hostPort string) string {
 		return hostPort
 	}
 
-	// Jangan lookup bila host adalah dummy/test (misal single letter)
+	// Jangan ubah jika single letter dummy
 	if len(host) <= 1 {
 		return hostPort
 	}
@@ -33,13 +33,10 @@ func resolveResolvableHost(hostPort string) string {
 		return lerr == nil && len(addrs) > 0
 	}
 
-	if checkHost(host) {
-		return hostPort
-	}
-
-	// Coba mDNS (.local)
-	localCandidate := host + ".local"
-	if checkHost(localCandidate) {
+	// Bila nama host tanpa domain tidak bisa di-resolve ke IP (khas NetBIOS Windows),
+	// gunakan host.local (mDNS) yang standar untuk penemuan lintas perangkat.
+	if !checkHost(host) {
+		localCandidate := host + ".local"
 		if port != "" {
 			return net.JoinHostPort(localCandidate, port)
 		}

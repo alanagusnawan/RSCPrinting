@@ -3,3 +3,4 @@
 package main
 
 func hideConsole() {}
+func showConsole() {}

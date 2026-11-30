@@ -81,3 +81,73 @@ func TestPSConnectionScript(t *testing.T) {
 		}
 	}
 }
+
+func TestUncHost(t *testing.T) {
+	cases := map[string]string{
+		`\\MacBook-Pro-3.local\RSC-x`: "MacBook-Pro-3.local",
+		`\\10.0.0.5\share`:            "10.0.0.5",
+		`\\host`:                      "host",
+		"":                            "",
+	}
+	for in, want := range cases {
+		if got := uncHost(in); got != want {
+			t.Errorf("uncHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestReplaceUNCHost(t *testing.T) {
+	cases := []struct{ in, host, want string }{
+		{`\\DESKTOP-A78JCUG\RSC-Nitro PDF Creator`, "172.16.0.50", `\\172.16.0.50\RSC-Nitro PDF Creator`},
+		{`\\host\share`, "10.0.0.1", `\\10.0.0.1\share`},
+		{`\\host`, "10.0.0.1", `\\10.0.0.1`},
+	}
+	for _, c := range cases {
+		if got := replaceUNCHost(c.in, c.host); got != c.want {
+			t.Errorf("replaceUNCHost(%q, %q) = %q, want %q", c.in, c.host, got, c.want)
+		}
+	}
+}
+
+func TestPSSmbConnectScript(t *testing.T) {
+	url := `\\MacBook-Pro-3.local\RSC-DESKTOP-EPSON`
+	withCred := psSmbConnectScript("MacBook-Pro-3.local-RSC-DESKTOP-EPSON", url, true)
+	for _, want := range []string{
+		"GetHostAddresses",
+		"BeginConnect($smbHost,445",
+		"New-SmbMapping",
+		"net use",
+		"$env:RSC_SMB_USER",
+		"Add-Printer -ConnectionName '\\\\MacBook-Pro-3.local\\RSC-DESKTOP-EPSON'",
+		"Rename-Printer",
+		"$target='MacBook-Pro-3.local-RSC-DESKTOP-EPSON'",
+	} {
+		if !strings.Contains(withCred, want) {
+			t.Errorf("psSmbConnectScript(cred) missing %q\nscript:\n%s", want, withCred)
+		}
+	}
+
+	noCred := psSmbConnectScript("Printer", url, false)
+	if strings.Contains(noCred, "New-SmbMapping") {
+		t.Errorf("psSmbConnectScript tanpa kredensial seharusnya tidak memuat New-SmbMapping:\n%s", noCred)
+	}
+}
+
+// TestPSSmbAdvisory memastikan kegagalan resolve/probe hanya mengumpulkan hint
+// (tidak throw) sehingga Add-Printer tetap dicoba.
+func TestPSSmbAdvisory(t *testing.T) {
+	script := psSmbConnectScript("Printer", `\\DESKTOP-A78JCUG\RSC-x`, true)
+	for _, want := range []string{
+		"$rscHint=''",
+		`catch { $rscHint += "host $smbHost tidak bisa di-resolve`,
+		`catch { $rscHint += "port SMB 445 tidak terjangkau`,
+		"throw ($rscHint + $_.Exception.Message)",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("psSmbConnectScript advisory missing %q\nscript:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, `catch { throw "host`) {
+		t.Errorf("resolve seharusnya tidak fatal lagi:\n%s", script)
+	}
+}
