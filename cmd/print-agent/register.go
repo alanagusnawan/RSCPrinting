@@ -38,7 +38,8 @@ func ensureRegistered(configPath string) {
 		registerUnix(exe, "darwin")
 	}
 
-	// Daftarkan juga autorun user jika belum
+	// Daftarkan juga autorun user jika belum & pastikan spooler running
+	_ = agentsvc.EnsureSpoolerService()
 	_ = agentsvc.InstallUserAutorun(configAbs, "")
 }
 
